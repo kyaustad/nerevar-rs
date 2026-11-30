@@ -188,6 +188,13 @@ pub fn setting_definitions() -> Vec<SettingDefinition> {
             false,
         ),
         bool_def(
+            "smooth animation transitions",
+            tes3mp,
+            "Smooth animation transitions",
+            "Blend between animations instead of switching instantly (OpenMW 0.51's Visuals > Animations option).",
+            false,
+        ),
+        bool_def(
             "shield sheathing",
             tes3mp,
             "Shield sheathing",

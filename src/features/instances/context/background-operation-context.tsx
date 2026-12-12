@@ -17,7 +17,8 @@ export type BackgroundOperationKind =
   | "writeLaunchCfg"
   | "hostManifest"
   | "installArchive"
-  | "installModlist";
+  | "installModlist"
+  | "buildNavmesh";
 
 /** "attention": it finished, but left the player something to do (`action`) */
 export type BackgroundOperationStatus =
@@ -57,6 +58,7 @@ const OPERATION_LABELS: Record<BackgroundOperationKind, string> = {
   hostManifest: "Building sync manifest",
   installArchive: "Installing mod",
   installModlist: "Installing Modding-OpenMW list",
+  buildNavmesh: "Building navmesh",
 };
 
 type RunOperationOptions<T> = {

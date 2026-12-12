@@ -88,5 +88,6 @@ mod bindings {
         Tes3mpGameSettingEntry::export_all(&cfg).expect("export Tes3mpGameSettingEntry");
         AppUpdateStatus::export_all(&cfg).expect("export AppUpdateStatus");
         AppUpdateRelease::export_all(&cfg).expect("export AppUpdateRelease");
+        crate::navmesh::NavmeshStatus::export_all(&cfg).expect("export NavmeshStatus");
     }
 }

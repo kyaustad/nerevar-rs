@@ -11,6 +11,10 @@ import { Separator } from "@/components/ui/separator";
 import { SyncProgressPanel } from "@/features/instances/components/sync-progress-panel";
 import { InstanceEditSection } from "@/features/instances/components/instance-edit-section";
 import { DeleteInstanceSection } from "@/features/instances/components/delete-instance-section";
+import {
+  NavmeshSection,
+  useNavmesh,
+} from "@/features/instances/components/navmesh-section";
 import { useConfig } from "@/features/config/context/config-context-provider";
 import { useInstanceProcess } from "@/features/instances/hooks/use-instance-process";
 import { useProcessStatus } from "@/features/instances/context/process-status-context";
@@ -321,6 +325,7 @@ function OwnedPlaySection({ instance }: { instance: InstanceConfig }) {
 }
 
 function OwnedInstanceDetail({ instance }: { instance: InstanceConfig }) {
+  const navmesh = useNavmesh(instance.id, instance.name);
   return (
     <InstanceDetailShell
       backHref="/owned-instances"
@@ -329,6 +334,16 @@ function OwnedInstanceDetail({ instance }: { instance: InstanceConfig }) {
       instance={instance}
     >
       <OwnedPlaySection instance={instance} />
+
+      <Separator className="bg-border/60" />
+
+      <DetailSection title="Navmesh" description={"Pathfinding data for NPCs and creatures, built from this modlist on your PC so areas don't stutter the first time you visit them."}>
+        <NavmeshSection
+          instanceId={instance.id}
+          instanceName={instance.name}
+          navmesh={navmesh}
+        />
+      </DetailSection>
 
       <Separator className="bg-border/60" />
 
@@ -444,6 +459,12 @@ function SyncedInstanceDetail({ instance }: { instance: InstanceConfig }) {
   const sync = useInstanceSync(instance.id);
   const client = useInstanceProcess(instance.id, "client", true);
   const syncBusy = sync.syncing || client.launching;
+  const navmesh = useNavmesh(instance.id, instance.name);
+  const syncNow = async () => {
+    const validation = await sync.startSync().catch(() => null);
+    // Mods changed: refresh the pathfinding data while the player isn't playing yet
+    if (validation?.valid) await navmesh.buildIfNeeded();
+  };
 
   return (
     <InstanceDetailShell
@@ -470,7 +491,7 @@ function SyncedInstanceDetail({ instance }: { instance: InstanceConfig }) {
               "border-accent/40 hover:border-accent/60 hover:bg-accent/5",
             )}
             disabled={syncBusy || client.running || client.launching}
-            onClick={() => void sync.startSync()}
+            onClick={() => void syncNow()}
           >
             {syncBusy ? (
               <RefreshCw className="animate-spin" data-icon="inline-start" />
@@ -507,6 +528,17 @@ function SyncedInstanceDetail({ instance }: { instance: InstanceConfig }) {
         syncBusy={syncBusy}
         description="Checks the host for mod updates, syncs if needed, then connects to the TES3MP server."
       />
+
+      <Separator className="bg-border/60" />
+
+      <DetailSection title="Navmesh" description={"Pathfinding data for NPCs and creatures, built from this modlist on your PC so areas don't stutter the first time you visit them."}>
+        <NavmeshSection
+          instanceId={instance.id}
+          instanceName={instance.name}
+          synced
+          navmesh={navmesh}
+        />
+      </DetailSection>
 
       <Separator className="bg-border/60" />
 

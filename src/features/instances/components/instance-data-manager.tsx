@@ -46,6 +46,7 @@ import {
 import { CSS } from "@dnd-kit/utilities";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useBackgroundOperation } from "@/features/instances/context/background-operation-context";
+import { useNavmesh } from "@/features/instances/components/navmesh-section";
 import {
   normalizePriorities,
   reorderLoadOrderEntries,
@@ -172,6 +173,7 @@ export function InstanceDataManager({
   instanceId,
 }: InstanceDataManagerProps) {
   const { runOperation, isRunning } = useBackgroundOperation();
+  const navmesh = useNavmesh(instanceId, instance.name);
   const [loadOrder, setLoadOrder] = useState<LoadOrder | null>(null);
   const [initialLoading, setInitialLoading] = useState(true);
   const [pendingDeleteEntry, setPendingDeleteEntry] =
@@ -377,6 +379,8 @@ export function InstanceDataManager({
         toast.success(`${slug} is installed`);
       }
       await refresh();
+      // A clean install: build the new modlist's pathfinding data right away
+      if (!reportNeedsAttention(report)) await navmesh.buildIfNeeded();
     } catch (error) {
       toast.error(`Failed to install ${slug}: ${error}`);
     }

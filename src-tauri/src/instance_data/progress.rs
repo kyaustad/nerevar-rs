@@ -23,6 +23,8 @@ pub enum BackgroundOperationPhase {
     /// Modding-OpenMW lists
     ResolvingMods,
     InstallingMods,
+    /// openmw-navmeshtool, see navmesh.rs
+    BuildingNavmesh,
     Complete,
 }
 

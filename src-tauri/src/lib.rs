@@ -12,6 +12,7 @@ mod instance_setup;
 mod lua_mods;
 mod mo2_plugin;
 mod momw;
+mod navmesh;
 mod nexus;
 mod packages;
 mod nerevar_server;
@@ -425,6 +426,8 @@ pub fn run() {
             instance_data::commands::save_and_host_instance,
             instance_data::commands::build_instance_manifest,
             instance_data::commands::validate_instance_manifest,
+            instance_data::commands::get_instance_navmesh_status,
+            instance_data::commands::build_instance_navmesh,
             instance_data::commands::set_hosting_instance,
             sync_host::commands::activate_hosting_instance,
             sync_host::commands::clear_hosting_instance,

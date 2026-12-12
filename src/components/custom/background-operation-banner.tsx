@@ -21,6 +21,7 @@ const PHASE_LABELS: Record<BackgroundOperationPhase, string> = {
   writingLaunchCfg: "Writing client config",
   resolvingMods: "Checking mods",
   installingMods: "Installing mods",
+  buildingNavmesh: "Building navmesh",
   complete: "Complete",
 };
 

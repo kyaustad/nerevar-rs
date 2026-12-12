@@ -117,7 +117,7 @@ pub async fn import_mo2_modlist_csv(
     .map_err(|error| format!("Import task failed: {error}"))?
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn get_instance_load_order(
     state: State<'_, Mutex<AppState>>,
     instance_id: String,
@@ -164,7 +164,7 @@ pub async fn delete_instance_package(
     delete_package(&instance, &data_dir, &entry_id)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn resolve_instance_openmw(
     state: State<'_, Mutex<AppState>>,
     instance_id: String,
@@ -237,7 +237,53 @@ pub async fn write_instance_launch_cfg(
     .map_err(|error| format!("Launch cfg task failed: {error}"))?
 }
 
+/// The client files a launch writes: the host's, for synced instances
+fn launch_client_files(instance: &crate::data::InstanceConfig, data_dir: &Path) -> Vec<crate::instance_data::ClientConfigFile> {
+    if instance.remote_host.is_some() {
+        load_manifest(data_dir).map(|manifest| manifest.client_files).unwrap_or_default()
+    } else {
+        Vec::new()
+    }
+}
+
 #[tauri::command]
+pub async fn get_instance_navmesh_status(
+    state: State<'_, Mutex<AppState>>,
+    instance_id: String,
+) -> Result<crate::navmesh::NavmeshStatus, String> {
+    let instance = resolve_instance(&state, &instance_id)?;
+    let data_dir = resolve_package_data_dir(&instance);
+    tauri::async_runtime::spawn_blocking(move || crate::navmesh::status(Path::new(&instance.path), &data_dir))
+        .await
+        .map_err(|error| format!("Navmesh status task failed: {error}"))?
+}
+
+/// Builds the instance's navmesh cache with the TES3MP-NG package's openmw-navmeshtool (see navmesh.rs)
+#[tauri::command]
+pub async fn build_instance_navmesh(
+    app: AppHandle,
+    state: State<'_, Mutex<AppState>>,
+    process_manager: State<'_, std::sync::Arc<crate::process_manager::ProcessManager>>,
+    instance_id: String,
+    operation_id: Option<String>,
+) -> Result<crate::navmesh::NavmeshStatus, String> {
+    // The game uses the same database while it runs
+    if process_manager.is_running(&instance_id, crate::process_manager::ProcessRole::Client)? {
+        return Err("Stop the client first: it uses the navmesh database while it runs".into());
+    }
+    let instance = resolve_instance(&state, &instance_id)?;
+    let data_dir = resolve_package_data_dir(&instance);
+    let progress_instance_id = instance_id.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut progress = progress_emitter(app, &progress_instance_id, operation_id);
+        let client_files = launch_client_files(&instance, &data_dir);
+        crate::navmesh::build(Path::new(&instance.path), &data_dir, &client_files, &mut progress)
+    })
+    .await
+    .map_err(|error| format!("Navmesh task failed: {error}"))?
+}
+
+#[tauri::command(async)]
 pub fn build_instance_manifest(
     state: State<'_, Mutex<AppState>>,
     instance_id: String,
@@ -253,7 +299,7 @@ pub fn build_instance_manifest(
     )
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn validate_instance_manifest(
     state: State<'_, Mutex<AppState>>,
     instance_id: String,

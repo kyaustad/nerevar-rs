@@ -65,3 +65,5 @@ export * from "./NexusLinkHandlerStatus";
 export * from "./PackageConflicts";
 export * from "./PackageInstallResult";
 export * from "./SuggestionConfidence";
+export * from "./NavmeshState";
+export * from "./NavmeshStatus";

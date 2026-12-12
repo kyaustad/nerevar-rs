@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 use std::time::SystemTime;
 
-use crate::instance_data::{load_manifest, manifest_path, SyncSection};
+use crate::instance_data::{manifest_path, SyncSection};
 
 #[derive(Clone)]
 struct HostingPackageIndex {
@@ -17,6 +17,46 @@ struct CachedHostingManifest {
     manifest_mtime: SystemTime,
     packages: HashMap<String, HostingPackageIndex>,
     shader_packages: HashMap<String, HostingPackageIndex>,
+    payload: ManifestPayload,
+}
+
+/// What clients fetch, prepared once per manifest instead of on each request: the manifest of a big list is tens
+/// of megabytes of JSON, which compresses about tenfold
+#[derive(Clone)]
+pub struct ManifestPayload {
+    /// manifest.json as it is on disk
+    pub json: Arc<Vec<u8>>,
+    pub gzip: Arc<Vec<u8>>,
+    /// The summary at `/`, without `passwordRequired` (that follows the server's current password)
+    pub summary: Arc<serde_json::Value>,
+}
+
+fn summary_of(manifest: &crate::instance_data::NerevarManifest) -> serde_json::Value {
+    let packages: Vec<serde_json::Value> = manifest
+        .packages
+        .iter()
+        .map(|p| {
+            serde_json::json!({
+                "id": p.id,
+                "name": p.name,
+                "relativeDir": p.relative_dir,
+                "totalSizeBytes": p.total_size_bytes,
+                "fileCount": p.file_count,
+            })
+        })
+        .collect();
+    serde_json::json!({
+        "instanceId": manifest.instance_id,
+        "instanceName": manifest.instance_name,
+        "instanceDescription": manifest.instance_description,
+        "tes3mpReleaseTag": manifest.tes3mp_release_tag,
+        "totalDownloadBytes": manifest.total_download_bytes,
+        "packageCount": packages.len(),
+        "tes3mpServerPort": manifest.tes3mp_server_port,
+        // Clients that have this manifest already skip downloading it again
+        "generatedAt": manifest.generated_at,
+        "packages": packages,
+    })
 }
 
 #[derive(Default)]
@@ -74,7 +114,20 @@ impl HostingManifestCache {
             return Ok(());
         }
 
-        let manifest = load_manifest(data_dir)?;
+        let json = std::fs::read(&path).map_err(|e| format!("Failed to read manifest: {e}"))?;
+        let manifest: crate::instance_data::NerevarManifest =
+            serde_json::from_slice(&json).map_err(|e| format!("Invalid manifest: {e}"))?;
+        let gzip = {
+            use std::io::Write;
+            let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+            encoder.write_all(&json).map_err(|e| e.to_string())?;
+            encoder.finish().map_err(|e| e.to_string())?
+        };
+        let payload = ManifestPayload {
+            summary: Arc::new(summary_of(&manifest)),
+            json: Arc::new(json),
+            gzip: Arc::new(gzip),
+        };
         let index = |packages: &[crate::instance_data::ManifestPackage]| {
             packages
                 .iter()
@@ -93,6 +146,7 @@ impl HostingManifestCache {
             manifest_mtime,
             packages: index(&manifest.packages),
             shader_packages: index(&manifest.shaders.packages),
+            payload,
         });
 
         Ok(())
@@ -103,6 +157,30 @@ pub type SharedHostingManifestCache = Arc<RwLock<HostingManifestCache>>;
 
 pub fn new_shared_hosting_manifest_cache() -> SharedHostingManifestCache {
     Arc::new(RwLock::new(HostingManifestCache::default()))
+}
+
+fn manifest_mtime(data_dir: &Path) -> Result<SystemTime, String> {
+    std::fs::metadata(manifest_path(data_dir))
+        .map_err(|e| format!("Failed to read manifest metadata: {e}"))?
+        .modified()
+        .map_err(|e| format!("Failed to read manifest modified time: {e}"))
+}
+
+/// The hosted manifest as clients fetch it, reloaded when manifest.json changes
+pub fn get_manifest_payload(cache: &SharedHostingManifestCache, data_dir: &Path) -> Result<ManifestPayload, String> {
+    let manifest_mtime = manifest_mtime(data_dir)?;
+    if let Ok(guard) = cache.read() {
+        if guard.is_current(data_dir, manifest_mtime) {
+            if let Some(cached) = guard.inner.as_ref() {
+                return Ok(cached.payload.clone());
+            }
+        }
+    }
+    let mut guard = cache.write().map_err(|_| "Manifest cache lock poisoned".to_string())?;
+    if !guard.is_current(data_dir, manifest_mtime) {
+        guard.reload(data_dir)?;
+    }
+    guard.inner.as_ref().map(|cached| cached.payload.clone()).ok_or_else(|| "No manifest".to_string())
 }
 
 pub fn get_package_file_path(

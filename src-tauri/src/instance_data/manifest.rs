@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex};
 use chrono::Utc;
 use rayon::prelude::*;
 
-use super::checksum::{hash_package_directory, PackageHashResult};
+use super::checksum::{hash_package_directory, HashCache, PackageHashResult};
 use super::paths::{manifest_path, package_abs_path};
 use super::progress::{BackgroundOperationPhase, ProgressEmitter};
 use super::resolver::resolve_load_order;
@@ -85,6 +85,7 @@ pub fn build_manifest(
     let package_total = work.len() as u64;
     let data_dir = data_dir.to_path_buf();
 
+    let hash_cache = HashCache::load(super::nerevar_dir(&data_dir).join("hash-cache.tsv"));
     let hashed_packages: Result<Vec<(usize, ManifestPackage)>, String> = work
         .par_iter()
         .map(|item| {
@@ -110,7 +111,7 @@ pub fn build_manifest(
                 tree_checksum,
                 files,
                 total_size_bytes,
-            } = hash_package_directory(&package_dir, shared_progress.clone())?;
+            } = hash_package_directory(&package_dir, shared_progress.clone(), Some(&hash_cache))?;
 
             Ok((
                 item.index,
@@ -132,6 +133,10 @@ pub fn build_manifest(
         .collect();
 
     let mut hashed_packages = hashed_packages?;
+    // Only after a complete build, so a failed one never records partial results
+    if let Err(error) = hash_cache.save() {
+        tauri_plugin_log::log::warn!("{error}");
+    }
     hashed_packages.sort_by_key(|(index, _)| *index);
 
     // Shader packages are listed and synced on their own
@@ -234,7 +239,7 @@ fn validate_package_on_disk(
         return issues;
     }
 
-    let hashed = match hash_package_directory(&package_dir, None) {
+    let hashed = match hash_package_directory(&package_dir, None, None) {
         Ok(result) => result,
         Err(err) => {
             issues.push(ManifestValidationIssue {

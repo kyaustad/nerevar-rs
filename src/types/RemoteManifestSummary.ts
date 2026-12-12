@@ -6,4 +6,9 @@ export type RemoteManifestSummary = { instanceId: string, instanceName: string, 
  * The host's TES3MP-NG release tag, which the new instance installs. None from hosts running an
  * older Nerevar.
  */
-tes3mpReleaseTag: string | null, totalDownloadBytes: number, packageCount: number, tes3mpServerPort: number, passwordRequired: boolean, packages: Array<RemotePackageSummary>, };
+tes3mpReleaseTag: string | null, totalDownloadBytes: number, packageCount: number, tes3mpServerPort: number, passwordRequired: boolean, packages: Array<RemotePackageSummary>, 
+/**
+ * When the host built its manifest: a client that has this one already doesn't download it again. None from
+ * hosts running an older Nerevar.
+ */
+generatedAt: string | null, };

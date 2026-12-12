@@ -1,4 +1,15 @@
+use std::time::Duration;
+
 use reqwest::Client;
+
+/// Manifest requests: big lists' manifests take a while on slow links, but a stalled connection still fails
+fn manifest_client() -> Client {
+    Client::builder()
+        .connect_timeout(Duration::from_secs(20))
+        .read_timeout(Duration::from_secs(120))
+        .build()
+        .unwrap_or_else(|_| Client::new())
+}
 
 use crate::instance_data::NerevarManifest;
 use crate::sync_auth::SYNC_PASSWORD_HEADER;
@@ -34,7 +45,7 @@ fn apply_sync_password(
 }
 
 pub async fn ping_nerevar_server(host: &str, port: u16) -> Result<(), String> {
-    let client = Client::new();
+    let client = manifest_client();
     let url = format!("{}/ping", base_url(host, port));
     let response = client
         .get(&url)
@@ -57,7 +68,7 @@ pub async fn fetch_manifest_summary(
     port: u16,
     sync_password: Option<&str>,
 ) -> Result<RemoteManifestSummary, String> {
-    let client = Client::new();
+    let client = manifest_client();
     let url = format!("{}/", base_url(host, port));
     let request = apply_sync_password(
         client
@@ -97,7 +108,7 @@ pub async fn fetch_full_manifest(
     port: u16,
     sync_password: Option<&str>,
 ) -> Result<NerevarManifest, String> {
-    let client = Client::new();
+    let client = manifest_client();
     let url = format!("{}/manifest", base_url(host, port));
     let request = apply_sync_password(
         client

@@ -29,7 +29,7 @@ pub fn get_instance_setting_definitions() -> Vec<SettingDefinition> {
     setting_definitions()
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn get_instance_settings(
     state: State<'_, Mutex<AppState>>,
     instance_id: String,
@@ -44,7 +44,7 @@ pub fn get_instance_settings(
     load_instance_settings(&data_dir)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn save_instance_settings_command(
     state: State<'_, Mutex<AppState>>,
     instance_id: String,

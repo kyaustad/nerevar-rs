@@ -13,7 +13,7 @@ use crate::instance_setup::{
 };
 use crate::AppState;
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn get_instance_connection_settings(
     state: State<'_, Mutex<AppState>>,
     instance_id: String,
@@ -59,7 +59,7 @@ pub fn get_instance_connection_settings(
     }
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn update_instance(
     app: AppHandle,
     state: State<'_, Mutex<AppState>>,

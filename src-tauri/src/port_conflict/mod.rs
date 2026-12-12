@@ -202,7 +202,7 @@ pub fn emit_port_conflicts(app: &AppHandle, conflicts: Vec<PortConflict>) {
     let _ = app.emit("port-conflicts-detected", conflicts);
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn check_port_conflicts(
     state: State<'_, Mutex<AppState>>,
 ) -> Result<Vec<PortConflict>, String> {
@@ -210,12 +210,12 @@ pub fn check_port_conflicts(
     check_startup_conflicts(&guard.nerevar_config)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn kill_port_process(pid: u32) -> Result<(), String> {
     kill_process(pid)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn retry_sync_server(state: State<'_, Mutex<AppState>>) -> Result<(), String> {
     let mut guard = state
         .lock()

@@ -71,6 +71,10 @@ pub struct RemoteManifestSummary {
     pub tes3mp_server_port: u16,
     pub password_required: bool,
     pub packages: Vec<RemotePackageSummary>,
+    /// When the host built its manifest: a client that has this one already doesn't download it again. None from
+    /// hosts running an older Nerevar.
+    #[serde(default)]
+    pub generated_at: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]

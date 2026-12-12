@@ -252,7 +252,7 @@ pub async fn launch_instance_client(
     )
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn launch_instance_server(
     app: AppHandle,
     state: State<'_, Mutex<AppState>>,

@@ -4,7 +4,8 @@ mod status;
 
 pub use commands::{activate_hosting_instance, clear_hosting_instance, get_sync_host_status};
 pub use manifest_cache::{
-    get_package_file_path, new_shared_hosting_manifest_cache, SharedHostingManifestCache,
+    get_manifest_payload, get_package_file_path, new_shared_hosting_manifest_cache, ManifestPayload,
+    SharedHostingManifestCache,
 };
 pub use status::SyncHostStatus;
 

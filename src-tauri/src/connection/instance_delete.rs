@@ -105,7 +105,7 @@ fn remove_instance_from_config(
     Err(format!("Instance not found: {instance_id}"))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn delete_instance(
     app: AppHandle,
     state: State<'_, Mutex<AppState>>,

@@ -24,6 +24,14 @@ use super::types::SyncPhase;
 const MAX_CONCURRENT_DOWNLOADS: usize = 16;
 const PROGRESS_EMIT_INTERVAL: Duration = Duration::from_millis(250);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
+/// Fewer, larger writes: tokio runs each file write on its blocking pool
+const WRITE_BUFFER_BYTES: usize = 1 << 20;
+/// A dropped connection or a busy host retries the file instead of stopping the whole sync
+/// Six attempts with doubling waits ride out about half a minute without the host (a router restart, Wi-Fi
+/// dropping); after that the sync stops with its progress saved, to resume later
+const DOWNLOAD_ATTEMPTS: u32 = 6;
+/// A connection that stops sending is dropped instead of hanging forever
+const READ_TIMEOUT: Duration = Duration::from_secs(60);
 
 fn user_agent() -> String {
     format!("Nerevar-{}", env!("CARGO_PKG_VERSION"))
@@ -34,6 +42,7 @@ fn sync_download_client() -> Result<Client, String> {
         .pool_max_idle_per_host(MAX_CONCURRENT_DOWNLOADS)
         .tcp_nodelay(true)
         .connect_timeout(CONNECT_TIMEOUT)
+        .read_timeout(READ_TIMEOUT)
         .build()
         .map_err(|e| format!("Failed to create download client: {e}"))
 }
@@ -101,7 +110,8 @@ fn base_url(host: &str, port: u16) -> String {
 }
 
 struct DownloadJob {
-    package_id: String,
+    /// The package's relative_dir, which keys the sync state
+    package_dir: String,
     file_entry: ManifestFileEntry,
     dest: PathBuf,
     url: String,
@@ -165,7 +175,7 @@ fn collect_download_jobs(
             .map_err(|e| format!("Failed to create {}: {e}", package_dir.display()))?;
 
         for file_entry in &package.files {
-            if !force && is_verified_in(completed, &package.id, file_entry) {
+            if !force && is_verified_in(completed, &package.relative_dir, file_entry) {
                 continue;
             }
 
@@ -174,7 +184,10 @@ fn collect_download_jobs(
                 std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
             }
 
-            let _ = std::fs::remove_file(part_path(&dest));
+            // A part left by a dropped connection or a closed app is resumed; a forced sync starts over
+            if force {
+                let _ = std::fs::remove_file(part_path(&dest));
+            }
 
             let normalized_path = normalize_manifest_file_path(&file_entry.path)
                 .map_err(|reason| {
@@ -193,7 +206,7 @@ fn collect_download_jobs(
             );
 
             jobs.push(DownloadJob {
-                package_id: package.id.clone(),
+                package_dir: package.relative_dir.clone(),
                 file_entry: file_entry.clone(),
                 dest,
                 url,
@@ -204,6 +217,26 @@ fn collect_download_jobs(
     Ok(jobs)
 }
 
+/// Hashes what a part file already holds, to carry on from its end
+async fn hash_part(path: &Path, hasher: &mut Sha256) -> Result<u64, String> {
+    use tokio::io::AsyncReadExt;
+    let mut file = File::open(path).await.map_err(|e| format!("Failed to open {}: {e}", path.display()))?;
+    let mut buffer = vec![0u8; WRITE_BUFFER_BYTES];
+    let mut total = 0u64;
+    loop {
+        let read = file.read(&mut buffer).await.map_err(|e| format!("Failed to read {}: {e}", path.display()))?;
+        if read == 0 {
+            return Ok(total);
+        }
+        hasher.update(&buffer[..read]);
+        total += read as u64;
+    }
+}
+
+/// Downloads one file into `<name>.nerevar-part`, checks its size and checksum, then renames it into place.
+///
+/// A part file is kept when the download stops (cancel, dropped connection, closed app) and the next attempt asks
+/// the host for the rest only (an HTTP range), so big archives don't start over. Returns the file's size.
 async fn download_one_file(
     client: &Client,
     sync_password: Option<&str>,
@@ -214,10 +247,36 @@ async fn download_one_file(
     if cancel.load(Ordering::Relaxed) {
         return Err("Sync cancelled".to_string());
     }
+    if let Some(parent) = job.dest.parent() {
+        fs::create_dir_all(parent).await.map_err(|e| e.to_string())?;
+    }
+    let expected = job.file_entry.size;
+    let temp_path = part_path(&job.dest);
+
+    // What an earlier attempt left
+    let mut hasher = Sha256::new();
+    let mut have = match fs::metadata(&temp_path).await {
+        Ok(meta) if meta.len() > 0 && meta.len() <= expected => hash_part(&temp_path, &mut hasher).await?,
+        Ok(_) => {
+            let _ = fs::remove_file(&temp_path).await;
+            0
+        }
+        Err(_) => 0,
+    };
+    if have > 0 && have == expected {
+        // Fully downloaded before the app closed: only the rename was missing
+        return finish_download(job, state, &temp_path, hasher).await;
+    }
+    if have == 0 {
+        hasher = Sha256::new();
+    }
 
     let mut request = client.get(&job.url).header("User-Agent", user_agent());
     if let Some(password) = sync_password.filter(|value| !value.is_empty()) {
         request = request.header(SYNC_PASSWORD_HEADER, password);
+    }
+    if have > 0 {
+        request = request.header(reqwest::header::RANGE, format!("bytes={have}-"));
     }
 
     let mut response = request
@@ -228,81 +287,103 @@ async fn download_one_file(
     if response.status() == reqwest::StatusCode::UNAUTHORIZED {
         return Err("Sync password required or incorrect".to_string());
     }
-
     if !response.status().is_success() {
         let status = response.status();
         let body = response.text().await.unwrap_or_default();
-        let detail = if body.is_empty() {
-            String::new()
-        } else {
-            format!(" — {body}")
-        };
-        return Err(format!(
-            "Failed to download {} (HTTP {status}){detail}",
-            job.file_entry.path,
-        ));
+        let detail = if body.is_empty() { String::new() } else { format!(" — {body}") };
+        return Err(format!("Failed to download {} (HTTP {status}){detail}", job.file_entry.path));
     }
 
-    if let Some(parent) = job.dest.parent() {
-        fs::create_dir_all(parent)
+    // 206: the host sends the rest. 200: it sends the whole file (a host without ranges), so start over.
+    let resumed = have > 0 && response.status() == reqwest::StatusCode::PARTIAL_CONTENT;
+    if have > 0 && !resumed {
+        have = 0;
+        hasher = Sha256::new();
+    }
+    let file = if resumed {
+        fs::OpenOptions::new().append(true).open(&temp_path).await
+    } else {
+        File::create(&temp_path).await
+    }
+    .map_err(|e| format!("Failed to open {}: {e}", temp_path.display()))?;
+    let mut file = tokio::io::BufWriter::with_capacity(WRITE_BUFFER_BYTES, file);
+
+    let mut received = 0u64;
+    let streamed: Result<(), String> = async {
+        while let Some(chunk) = response
+            .chunk()
             .await
-            .map_err(|e| e.to_string())?;
-    }
-
-    let temp_path = part_path(&job.dest);
-    let mut file = File::create(&temp_path)
-        .await
-        .map_err(|e| format!("Failed to create {}: {e}", temp_path.display()))?;
-
-    let mut hasher = Sha256::new();
-    let mut downloaded = 0u64;
-
-    while let Some(chunk) = response
-        .chunk()
-        .await
-        .map_err(|e| format!("Failed to read {}: {e}", job.file_entry.path))?
-    {
-        if cancel.load(Ordering::Relaxed) {
-            let _ = fs::remove_file(&temp_path).await;
-            return Err("Sync cancelled".to_string());
+            .map_err(|e| format!("Failed to read {}: {e}", job.file_entry.path))?
+        {
+            if cancel.load(Ordering::Relaxed) {
+                return Err("Sync cancelled".to_string());
+            }
+            if have + received + chunk.len() as u64 > expected {
+                return Err(format!("{} is bigger than the manifest says", job.file_entry.path));
+            }
+            hasher.update(&chunk);
+            file.write_all(&chunk)
+                .await
+                .map_err(|e| format!("Failed to write {}: {e}", temp_path.display()))?;
+            received += chunk.len() as u64;
         }
-
-        hasher.update(&chunk);
-        file.write_all(&chunk)
-            .await
-            .map_err(|e| format!("Failed to write {}: {e}", temp_path.display()))?;
-        downloaded = downloaded.saturating_add(chunk.len() as u64);
+        Ok(())
     }
-
-    file.flush()
-        .await
-        .map_err(|e| format!("Failed to flush {}: {e}", temp_path.display()))?;
+    .await;
+    // What arrived is kept for the next attempt, even when the connection dropped
+    let flushed = file.flush().await;
     drop(file);
+    streamed?;
+    flushed.map_err(|e| format!("Failed to flush {}: {e}", temp_path.display()))?;
 
-    if downloaded != job.file_entry.size {
-        let _ = fs::remove_file(&temp_path).await;
+    if have + received != expected {
         return Err(format!(
             "Incomplete download for {} (expected {} bytes, got {})",
-            job.file_entry.path, job.file_entry.size, downloaded
+            job.file_entry.path,
+            expected,
+            have + received
         ));
     }
+    finish_download(job, state, &temp_path, hasher).await
+}
 
+/// Checks a complete part file and moves it into place
+async fn finish_download(
+    job: &DownloadJob,
+    state: &SharedSyncState,
+    temp_path: &Path,
+    hasher: Sha256,
+) -> Result<u64, String> {
     let checksum = format!("sha256:{}", hex_encode(hasher.finalize()));
     if checksum != job.file_entry.checksum {
-        let _ = fs::remove_file(&temp_path).await;
+        // A part from an older version of the file: the retry downloads it from the start
+        let _ = fs::remove_file(temp_path).await;
         return Err(format!(
             "Checksum mismatch for {} (expected {}, got {})",
             job.file_entry.path, job.file_entry.checksum, checksum
         ));
     }
-
-    fs::rename(&temp_path, &job.dest)
-        .await
-        .map_err(|e| format!("Failed to finalize {}: {e}", job.dest.to_string_lossy()))?;
-
-    state.mark_verified(&job.package_id, &job.file_entry, &checksum)?;
-
-    Ok(downloaded)
+    // A file the game or another program has open can't be replaced until it's closed
+    let mut attempt = 0;
+    loop {
+        match fs::rename(temp_path, &job.dest).await {
+            Ok(()) => break,
+            Err(_) if attempt < 5 => {
+                let _ = fs::remove_file(&job.dest).await;
+                tokio::time::sleep(Duration::from_millis(400)).await;
+                attempt += 1;
+            }
+            Err(e) => {
+                return Err(format!(
+                    "Couldn't replace {} (is the game or another program using it?): {e}",
+                    job.dest.to_string_lossy()
+                ))
+            }
+        }
+    }
+    state.mark_verified(&job.package_dir, &job.file_entry, &checksum)?;
+    // The whole file counts toward the sync's progress, including what an earlier attempt received
+    Ok(job.file_entry.size)
 }
 
 /// Sync phases and wording of a section's download.
@@ -430,6 +511,8 @@ pub async fn download_manifest_files(
         });
     }
 
+    ensure_free_space(data_dir, &jobs)?;
+
     let client = sync_download_client()?;
     let queue = Arc::new(JobQueue::new(jobs));
     let sync_password = sync_password.map(str::to_string);
@@ -489,6 +572,11 @@ pub async fn download_manifest_files(
     let _ = state.flush();
 
     if let Some(err) = first_error {
+        if is_connection_error(&err) {
+            return Err(format!(
+                "Lost the connection to the host. Your progress is saved: use Resume sync when the host is back. ({err})"
+            ));
+        }
         return Err(err);
     }
 
@@ -547,7 +635,18 @@ fn spawn_download_worker(
             };
 
             let password = sync_password.as_deref();
-            let downloaded = download_one_file(&client, password, job, &state, &cancel).await?;
+            let mut attempt = 1;
+            let downloaded = loop {
+                match download_one_file(&client, password, job, &state, &cancel).await {
+                    Ok(bytes) => break bytes,
+                    Err(error) if is_final_error(&error) || attempt >= DOWNLOAD_ATTEMPTS => return Err(error),
+                    Err(error) => {
+                        tauri_plugin_log::log::warn!("Retrying {} (attempt {attempt}): {error}", job.file_entry.path);
+                        tokio::time::sleep(Duration::from_secs(1 << (attempt - 1))).await;
+                        attempt += 1;
+                    }
+                }
+            };
             bytes_done.fetch_add(downloaded, Ordering::Relaxed);
             let completed_this_run = files_done.fetch_add(1, Ordering::Relaxed) + 1;
             let done = bytes_done.load(Ordering::Relaxed);
@@ -569,6 +668,43 @@ fn spawn_download_worker(
             );
         }
     });
+}
+
+/// The host or the network went away, not something wrong with the file
+fn is_connection_error(error: &str) -> bool {
+    (error.starts_with("Failed to download") || error.starts_with("Failed to read") || error.starts_with("Incomplete download"))
+        && !error.contains("(HTTP 4")
+}
+
+/// Errors a retry can't fix
+fn is_final_error(error: &str) -> bool {
+    error == "Sync cancelled" || error.starts_with("Sync password") || error.contains("(HTTP 404")
+}
+
+/// Stops before downloading when the drive can't hold what's left (with some room to spare), instead of failing
+/// halfway with a full disk
+fn ensure_free_space(data_dir: &Path, jobs: &[DownloadJob]) -> Result<(), String> {
+    let needed: u64 = jobs
+        .iter()
+        .map(|job| {
+            let have = std::fs::metadata(part_path(&job.dest)).map(|m| m.len()).unwrap_or(0);
+            job.file_entry.size.saturating_sub(have)
+        })
+        .sum();
+    let Ok(free) = fs2::available_space(data_dir) else {
+        return Ok(());
+    };
+    let margin = 512 * 1024 * 1024;
+    if free < needed.saturating_add(margin) {
+        let gib = |bytes: u64| bytes as f64 / (1u64 << 30) as f64;
+        return Err(format!(
+            "Not enough disk space on the drive of {}: the sync needs {:.1} GB more and {:.1} GB is free. Free up space and use Resume sync.",
+            data_dir.display(),
+            gib(needed),
+            gib(free)
+        ));
+    }
+    Ok(())
 }
 
 fn hex_encode(bytes: impl AsRef<[u8]>) -> String {
@@ -649,6 +785,86 @@ mod tests {
         }
     }
 
+    /// The real host routes on a local port: a file left half-downloaded is finished with a range request
+    #[tokio::test]
+    async fn resumes_a_partial_file_from_the_host() {
+        let root = std::env::temp_dir().join(format!("nerevar-resume-test-{}", uuid::Uuid::new_v4()));
+        let host_dir = root.join("host");
+        let client_dir = root.join("client");
+        let content: Vec<u8> = (0..3_000_000u32).map(|i| (i % 251) as u8).collect();
+        let checksum = format!("sha256:{}", hex_encode(Sha256::digest(&content)));
+        let entry = ManifestFileEntry { path: "big.bin".into(), size: content.len() as u64, checksum };
+        let mut manifest = empty_manifest(vec![sample_package("pkg-1", "mods/foo", vec![entry.clone()])]);
+        manifest.total_download_bytes = entry.size;
+
+        fs::create_dir_all(host_dir.join("mods/foo")).unwrap();
+        fs::write(host_dir.join("mods/foo/big.bin"), &content).unwrap();
+        let manifest_file = crate::instance_data::manifest_path(&host_dir);
+        fs::create_dir_all(manifest_file.parent().unwrap()).unwrap();
+        fs::write(&manifest_file, serde_json::to_vec(&manifest).unwrap()).unwrap();
+
+        let sync_host = crate::sync_host::new_shared_sync_host();
+        {
+            let mut host = sync_host.lock().unwrap();
+            host.hosting_data_dir = Some(host_dir.clone());
+            host.hosting_instance_root = Some(root.clone());
+            host.hosting_sync_password = Some(String::new());
+        }
+        let ctx = crate::nerevar_server::state::ServerContext::new(
+            sync_host,
+            crate::sync_host::new_shared_hosting_manifest_cache(),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(crate::nerevar_server::serve(listener, ctx));
+        let url = format!("http://127.0.0.1:{port}/packages/pkg-1/files/big.bin");
+
+        // The host answers a range with the rest of the file
+        let client = sync_download_client().unwrap();
+        let partial = client.get(&url).header(reqwest::header::RANGE, "bytes=1000000-").send().await.unwrap();
+        assert_eq!(partial.status(), reqwest::StatusCode::PARTIAL_CONTENT);
+        assert_eq!(partial.bytes().await.unwrap().len(), 2_000_000);
+
+        // A third of the file is on disk from a dropped connection
+        let dest = client_dir.join("mods/foo/big.bin");
+        fs::create_dir_all(dest.parent().unwrap()).unwrap();
+        fs::write(part_path(&dest), &content[..1_000_000]).unwrap();
+        let state = SharedSyncState::load(&client_dir, &manifest).unwrap();
+        let job = DownloadJob { package_dir: "mods/foo".into(), file_entry: entry.clone(), dest: dest.clone(), url };
+        let cancel = AtomicBool::new(false);
+        let size = download_one_file(&client, None, &job, &state, &cancel).await.unwrap();
+
+        assert_eq!(size, entry.size);
+        assert_eq!(fs::read(&dest).unwrap(), content);
+        assert!(!part_path(&dest).exists());
+        assert!(state.completed_snapshot().contains_key("mods/foo\x1fbig.bin"));
+
+        // A part from an older version of the file fails its checksum and is removed for the retry
+        fs::remove_file(&dest).unwrap();
+        fs::write(part_path(&dest), vec![7u8; 1_000_000]).unwrap();
+        let error = download_one_file(&client, None, &job, &state, &cancel).await.unwrap_err();
+        assert!(error.contains("Checksum mismatch"));
+        assert!(!part_path(&dest).exists());
+        download_one_file(&client, None, &job, &state, &cancel).await.unwrap();
+        assert_eq!(fs::read(&dest).unwrap(), content);
+
+        // The manifest is sent gzipped, and the summary says which manifest it is
+        let raw = reqwest::Client::builder().no_gzip().build().unwrap();
+        let response = raw
+            .get(format!("http://127.0.0.1:{port}/manifest"))
+            .header(reqwest::header::ACCEPT_ENCODING, "gzip")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.headers().get(reqwest::header::CONTENT_ENCODING).unwrap(), "gzip");
+        let fetched = super::super::fetch::fetch_full_manifest("127.0.0.1", port, None).await.unwrap();
+        assert_eq!(fetched.generated_at, manifest.generated_at);
+        let summary = super::super::fetch::fetch_manifest_summary("127.0.0.1", port, None).await.unwrap();
+        assert_eq!(summary.generated_at.as_deref(), Some(manifest.generated_at.as_str()));
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
     #[test]
     fn skips_files_recorded_in_sync_state() {
         let data_dir = std::env::temp_dir().join(format!("nerevar-download-test-{}", uuid::Uuid::new_v4()));
@@ -674,7 +890,7 @@ mod tests {
         let mut state_file = load_sync_state(&data_dir, &manifest).unwrap();
         state_file
             .completed
-            .insert("pkg-1\x1fdone.txt".to_string(), entry.checksum.clone());
+            .insert("mods/foo\x1fdone.txt".to_string(), entry.checksum.clone());
         crate::sync_client::sync_state::save_sync_state_file(&data_dir, &state_file).unwrap();
 
         let state = SharedSyncState::load(&data_dir, &manifest).unwrap();
@@ -682,6 +898,17 @@ mod tests {
         let jobs = collect_download_jobs(&data_dir, &manifest, SyncSection::Data, "127.0.0.1", 8080, false, &completed)
             .unwrap();
         assert!(jobs.is_empty());
+
+        // A new manifest from the host keeps the unchanged file verified, and drops a changed one
+        let changed = ManifestFileEntry { path: "new.txt".to_string(), size: 3, checksum: "sha256:other".to_string() };
+        let mut next = empty_manifest(vec![sample_package("pkg-2", "mods/foo", vec![entry.clone(), changed])]);
+        next.generated_at = "later".to_string();
+        let state = SharedSyncState::load(&data_dir, &next).unwrap();
+        let completed = state.completed_snapshot();
+        let jobs = collect_download_jobs(&data_dir, &next, SyncSection::Data, "127.0.0.1", 8080, false, &completed)
+            .unwrap();
+        assert_eq!(jobs.len(), 1);
+        assert_eq!(jobs[0].file_entry.path, "new.txt");
 
         let _ = fs::remove_dir_all(&data_dir);
     }

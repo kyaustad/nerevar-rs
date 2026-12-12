@@ -76,7 +76,7 @@ pub async fn get_sync_host_status(
 }
 
 /// Start hosting using the manifest already on disk (does not rebuild).
-#[tauri::command]
+#[tauri::command(async)]
 pub fn activate_hosting_instance(
     app: AppHandle,
     state: State<'_, Mutex<AppState>>,
@@ -121,7 +121,7 @@ pub fn activate_hosting_instance(
     Ok(manifest)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn clear_hosting_instance(
     app: AppHandle,
     sync_host: State<'_, SharedSyncHost>,

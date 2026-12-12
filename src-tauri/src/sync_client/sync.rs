@@ -52,7 +52,7 @@ pub async fn sync_if_needed(
     let data_dir = resolve_package_data_dir(instance);
     let cancel = coordinator.begin(&instance_id)?;
 
-    let result = sync_if_needed_inner(
+    let mut result = sync_if_needed_inner(
         app.clone(),
         instance,
         &instance_id,
@@ -64,6 +64,23 @@ pub async fn sync_if_needed(
         force,
     )
     .await;
+    // A file the host no longer has: it saved a new manifest during the sync. Files already verified carry over,
+    // so starting again only fetches what changed.
+    if matches!(&result, Err(error) if error.contains("(HTTP 404")) && !cancel.load(Ordering::Relaxed) {
+        tauri_plugin_log::log::info!("The host's manifest changed during the sync; syncing again");
+        result = sync_if_needed_inner(
+            app.clone(),
+            instance,
+            &instance_id,
+            host,
+            port,
+            sync_password,
+            &data_dir,
+            cancel.clone(),
+            false,
+        )
+        .await;
+    }
 
     if cancel.load(Ordering::Relaxed) {
         coordinator.finish(&instance_id);
@@ -74,7 +91,7 @@ pub async fn sync_if_needed(
     result
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn get_instance_sync_status(
     state: State<'_, Mutex<AppState>>,
     instance_id: String,
@@ -121,13 +138,30 @@ async fn sync_if_needed_inner(
         0,
         None,
     );
-    let remote = fetch_full_manifest(host, port, sync_password).await?;
-
     let local_manifest = if manifest_path(data_dir).exists() {
-        Some(load_manifest(data_dir)?)
+        load_manifest(data_dir).ok()
     } else {
         None
     };
+
+    // The summary is small: when the host's manifest is the one this client has and every file of it is verified,
+    // there's nothing to download (big lists have manifests of tens of megabytes)
+    if !force {
+        if let (Some(local), Ok(summary)) = (
+            local_manifest.as_ref(),
+            super::fetch::fetch_manifest_summary(host, port, sync_password).await,
+        ) {
+            if summary.generated_at.as_deref() == Some(local.generated_at.as_str())
+                && load_sync_state(data_dir, local).is_ok_and(|state| sync_is_complete(&state, local))
+            {
+                emit_sync_progress(&app, instance_id, SyncPhase::Complete, "Already up to date", 1, 1, 0, 0, None);
+                finalize_after_sync(instance, data_dir, local).await?;
+                return Ok(ManifestValidationResult { valid: true, issues: Vec::new() });
+            }
+        }
+    }
+
+    let remote = fetch_full_manifest(host, port, sync_password).await?;
 
     let needs_download = if force {
         true

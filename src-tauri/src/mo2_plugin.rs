@@ -9,7 +9,7 @@ const MO2_PLUGIN_SOURCE: &str = include_str!(concat!(
     "/../scripts/mo2_plugin/export_modlist_with_directories.py"
 ));
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn install_mo2_export_plugin(plugins_directory: Option<String>) -> Result<String, String> {
     let directory = match plugins_directory.filter(|path| !path.trim().is_empty()) {
         Some(path) => path,

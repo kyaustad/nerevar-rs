@@ -4,6 +4,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -13,7 +14,12 @@ use crate::instance_data::{manifest_path, ManifestFileEntry, NerevarManifest};
 use crate::sync_client::types::InstanceSyncStatus;
 
 const SYNC_STATE_FILE: &str = "sync-state.json";
-const SAVE_EVERY_N_FILES: u64 = 25;
+/// The state lists every verified file, so it's saved on a timer rather than after a number of files: big lists
+/// would otherwise rewrite a file of tens of megabytes thousands of times during a first sync.
+const SAVE_INTERVAL: Duration = Duration::from_secs(5);
+/// 2: files are keyed by their package's folder (where they are) instead of the package id, so a new manifest from
+/// the host keeps every file that didn't change
+const SYNC_STATE_VERSION: u32 = 2;
 
 fn sync_state_path(data_dir: &Path) -> PathBuf {
     manifest_path(data_dir)
@@ -22,13 +28,16 @@ fn sync_state_path(data_dir: &Path) -> PathBuf {
         .unwrap_or_else(|| data_dir.join(SYNC_STATE_FILE))
 }
 
-fn file_key(package_id: &str, relative_path: &str) -> String {
-    format!("{package_id}\x1f{relative_path}")
+/// `package_dir` is the package's `relative_dir`: the key says where the verified file is
+fn file_key(package_dir: &str, relative_path: &str) -> String {
+    format!("{package_dir}\x1f{relative_path}")
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct SyncStateFile {
+    #[serde(default)]
+    pub version: u32,
     pub manifest_generated_at: String,
     pub completed: HashMap<String, String>,
 }
@@ -36,6 +45,7 @@ pub(crate) struct SyncStateFile {
 impl SyncStateFile {
     fn new(manifest: &NerevarManifest) -> Self {
         Self {
+            version: SYNC_STATE_VERSION,
             manifest_generated_at: manifest.generated_at.clone(),
             completed: HashMap::new(),
         }
@@ -45,18 +55,40 @@ impl SyncStateFile {
         self.manifest_generated_at == manifest.generated_at
     }
 
-    fn is_verified(&self, package_id: &str, entry: &ManifestFileEntry) -> bool {
-        is_verified_in(&self.completed, package_id, entry)
+    fn is_verified(&self, package_dir: &str, entry: &ManifestFileEntry) -> bool {
+        is_verified_in(&self.completed, package_dir, entry)
+    }
+
+    /// A new manifest from the host: keeps the files it still has, at the same place with the same checksum, so
+    /// only what changed is downloaded or checked again
+    fn carry_over(mut self, manifest: &NerevarManifest) -> Self {
+        let mut kept = HashMap::new();
+        if self.version == SYNC_STATE_VERSION {
+            for package in manifest.all_packages() {
+                for file in &package.files {
+                    let key = file_key(&package.relative_dir, &file.path);
+                    if let Some(checksum) = self.completed.remove(&key) {
+                        if checksum == file.checksum {
+                            kept.insert(key, checksum);
+                        }
+                    }
+                }
+            }
+        }
+        self.version = SYNC_STATE_VERSION;
+        self.manifest_generated_at = manifest.generated_at.clone();
+        self.completed = kept;
+        self
     }
 }
 
 pub fn is_verified_in(
     completed: &HashMap<String, String>,
-    package_id: &str,
+    package_dir: &str,
     entry: &ManifestFileEntry,
 ) -> bool {
     completed
-        .get(&file_key(package_id, &entry.path))
+        .get(&file_key(package_dir, &entry.path))
         .is_some_and(|checksum| checksum == &entry.checksum)
 }
 
@@ -68,7 +100,7 @@ pub fn count_verified_in_manifest(
     let mut files = 0u64;
     for package in manifest.all_packages() {
         for file in &package.files {
-            if is_verified_in(completed, &package.id, file) {
+            if is_verified_in(completed, &package.relative_dir, file) {
                 bytes = bytes.saturating_add(file.size);
                 files += 1;
             }
@@ -88,8 +120,8 @@ pub fn load_sync_state(data_dir: &Path, manifest: &NerevarManifest) -> Result<Sy
     let mut state: SyncStateFile =
         serde_json::from_str(&contents).map_err(|e| format!("Invalid sync-state.json: {e}"))?;
 
-    if !state.matches_manifest(manifest) {
-        state = SyncStateFile::new(manifest);
+    if !state.matches_manifest(manifest) || state.version != SYNC_STATE_VERSION {
+        state = state.carry_over(manifest);
         save_sync_state_file(data_dir, &state)?;
     }
 
@@ -101,8 +133,11 @@ pub(crate) fn save_sync_state_file(data_dir: &Path, state: &SyncStateFile) -> Re
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
-    let json = serde_json::to_string_pretty(state).map_err(|e| e.to_string())?;
-    std::fs::write(&path, json).map_err(|e| format!("Failed to write sync state: {e}"))?;
+    // Written next to the old one and renamed over it, so a crash mid-save can't lose the progress
+    let json = serde_json::to_vec(state).map_err(|e| e.to_string())?;
+    let temp = path.with_extension("json.tmp");
+    std::fs::write(&temp, json).map_err(|e| format!("Failed to write sync state: {e}"))?;
+    std::fs::rename(&temp, &path).map_err(|e| format!("Failed to write sync state: {e}"))?;
     Ok(())
 }
 
@@ -121,7 +156,7 @@ pub fn sync_is_complete(state: &SyncStateFile, manifest: &NerevarManifest) -> bo
 
     for package in manifest.all_packages() {
         for file in &package.files {
-            if !state.is_verified(&package.id, file) {
+            if !state.is_verified(&package.relative_dir, file) {
                 return false;
             }
         }
@@ -134,7 +169,7 @@ pub struct SharedSyncState {
     data_dir: PathBuf,
     inner: Mutex<SyncStateFile>,
     dirty: Mutex<bool>,
-    saves_since_flush: Mutex<u64>,
+    last_save: Mutex<Instant>,
 }
 
 impl SharedSyncState {
@@ -144,15 +179,15 @@ impl SharedSyncState {
             data_dir: data_dir.to_path_buf(),
             inner: Mutex::new(state),
             dirty: Mutex::new(false),
-            saves_since_flush: Mutex::new(0),
+            last_save: Mutex::new(Instant::now()),
         }))
     }
 
-    pub fn is_verified(&self, package_id: &str, entry: &ManifestFileEntry) -> bool {
+    pub fn is_verified(&self, package_dir: &str, entry: &ManifestFileEntry) -> bool {
         let Ok(guard) = self.inner.lock() else {
             return false;
         };
-        guard.is_verified(package_id, entry)
+        guard.is_verified(package_dir, entry)
     }
 
     pub fn completed_snapshot(&self) -> HashMap<String, String> {
@@ -164,7 +199,7 @@ impl SharedSyncState {
 
     pub fn mark_verified(
         &self,
-        package_id: &str,
+        package_dir: &str,
         entry: &ManifestFileEntry,
         checksum: &str,
     ) -> Result<(), String> {
@@ -175,21 +210,19 @@ impl SharedSyncState {
                 .map_err(|_| "Sync state lock poisoned".to_string())?;
             guard
                 .completed
-                .insert(file_key(package_id, &entry.path), checksum.to_string());
+                .insert(file_key(package_dir, &entry.path), checksum.to_string());
         }
 
         if let Ok(mut dirty) = self.dirty.lock() {
             *dirty = true;
         }
 
-        let mut saves = self
-            .saves_since_flush
+        let due = self
+            .last_save
             .lock()
-            .map_err(|_| "Sync state lock poisoned".to_string())?;
-        *saves += 1;
-        if *saves >= SAVE_EVERY_N_FILES {
-            *saves = 0;
-            drop(saves);
+            .map(|last| last.elapsed() >= SAVE_INTERVAL)
+            .unwrap_or(true);
+        if due {
             self.flush()?;
         }
 
@@ -209,18 +242,15 @@ impl SharedSyncState {
                 .inner
                 .lock()
                 .map_err(|_| "Sync state lock poisoned".to_string())?;
-            for (package_id, entry, checksum) in items {
+            for (package_dir, entry, checksum) in items {
                 guard
                     .completed
-                    .insert(file_key(package_id, &entry.path), checksum.clone());
+                    .insert(file_key(package_dir, &entry.path), checksum.clone());
             }
         }
 
         if let Ok(mut dirty) = self.dirty.lock() {
             *dirty = true;
-        }
-        if let Ok(mut saves) = self.saves_since_flush.lock() {
-            *saves = 0;
         }
         self.flush()
     }
@@ -236,11 +266,18 @@ impl SharedSyncState {
         });
 
         if should_save.ok() == Some(true) {
-            let guard = self
-                .inner
-                .lock()
-                .map_err(|_| "Sync state lock poisoned".to_string())?;
-            save_sync_state_file(&self.data_dir, &guard)?;
+            // Serialized under the lock, written without it, so downloads keep going during the write
+            let snapshot = {
+                let guard = self
+                    .inner
+                    .lock()
+                    .map_err(|_| "Sync state lock poisoned".to_string())?;
+                guard.clone()
+            };
+            if let Ok(mut last) = self.last_save.lock() {
+                *last = Instant::now();
+            }
+            save_sync_state_file(&self.data_dir, &snapshot)?;
         }
 
         Ok(())
@@ -313,7 +350,7 @@ pub fn adopt_existing_files_into_state(
     for package in manifest.all_packages() {
         let package_dir = package_abs(data_dir, &package.relative_dir);
         for entry in &package.files {
-            if is_verified_in(&completed, &package.id, entry) {
+            if is_verified_in(&completed, &package.relative_dir, entry) {
                 continue;
             }
 
@@ -326,7 +363,7 @@ pub fn adopt_existing_files_into_state(
             }
 
             candidates.push(AdoptCandidate {
-                package_id: package.id.clone(),
+                package_id: package.relative_dir.clone(),
                 entry: entry.clone(),
                 path: dest,
             });
@@ -424,7 +461,7 @@ pub fn instance_sync_status(data_dir: &Path, manifest: &NerevarManifest) -> Resu
         for file in &package.files {
             files_total += 1;
             bytes_total = bytes_total.saturating_add(file.size);
-            if state.is_verified(&package.id, file) {
+            if state.is_verified(&package.relative_dir, file) {
                 files_verified += 1;
                 bytes_verified = bytes_verified.saturating_add(file.size);
             }

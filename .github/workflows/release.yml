@@ -1,0 +1,150 @@
+# Builds and publishes the Windows installer whenever main carries a version newer than the latest release.
+#
+# To release: bump "version" in package.json, src-tauri/Cargo.toml and src-tauri/tauri.conf.json (they must match),
+# and push to main. The release is titled "Nerevar v<version>", tagged v<version>, gets the NSIS installer
+# (Nerevar_<version>_x64-setup.exe, which Nerevar's own updater downloads) and the MSI, and its notes come from the
+# commit that bumped the version (its description) followed by every commit since the previous release.
+# Pushes that don't raise the version are skipped.
+name: Release
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  check:
+    name: Check version
+    runs-on: ubuntu-latest
+    outputs:
+      release: ${{ steps.version.outputs.release }}
+      version: ${{ steps.version.outputs.version }}
+      previous: ${{ steps.version.outputs.previous }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Compare with the latest release
+        id: version
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          version=$(jq -r .version src-tauri/tauri.conf.json)
+          package=$(jq -r .version package.json)
+          cargo=$(grep -m1 '^version' src-tauri/Cargo.toml | sed -E 's/.*"(.*)".*/\1/')
+          if [ "$version" != "$package" ] || [ "$version" != "$cargo" ]; then
+            echo "::error::Versions differ: tauri.conf.json $version, package.json $package, Cargo.toml $cargo"
+            exit 1
+          fi
+          if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::$version isn't a MAJOR.MINOR.PATCH version"
+            exit 1
+          fi
+          latest=$(gh release list --repo "$GITHUB_REPOSITORY" --exclude-drafts --exclude-pre-releases \
+            --limit 1 --json tagName --jq '.[0].tagName // ""')
+          latest=${latest#v}
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "previous=$latest" >> "$GITHUB_OUTPUT"
+          if [ -z "$latest" ]; then
+            echo "release=true" >> "$GITHUB_OUTPUT"
+          elif [ "$version" = "$latest" ]; then
+            echo "v$version is already released; skipping"
+            echo "release=false" >> "$GITHUB_OUTPUT"
+          else
+            newest=$(printf '%s\n%s\n' "$latest" "$version" | sort -V | tail -n1)
+            if [ "$newest" = "$version" ]; then
+              echo "Releasing v$version (latest is v$latest)"
+              echo "release=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "v$version is older than the latest release v$latest; skipping"
+              echo "release=false" >> "$GITHUB_OUTPUT"
+            fi
+          fi
+
+  release:
+    name: Build and publish
+    needs: check
+    if: needs.check.outputs.release == 'true'
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Write release notes
+        id: notes
+        shell: bash
+        env:
+          VERSION: ${{ needs.check.outputs.version }}
+          PREVIOUS: ${{ needs.check.outputs.previous }}
+        run: |
+          set -euo pipefail
+          range=HEAD
+          if [ -n "$PREVIOUS" ]; then
+            if git rev-parse -q --verify "refs/tags/v$PREVIOUS" >/dev/null; then
+              range="v$PREVIOUS..HEAD"
+            else
+              # No tag: the commits since the one that set the previous version
+              since=$(git log --format=%H -S"\"version\": \"$PREVIOUS\"" -- src-tauri/tauri.conf.json | tail -n1 || true)
+              [ -n "$since" ] && range="$since..HEAD"
+            fi
+          fi
+          # The description of the commit that set this version, without attribution lines
+          bump=$(git log -1 --format=%H -S"\"version\": \"$VERSION\"" -- src-tauri/tauri.conf.json || true)
+          bump=${bump:-$(git rev-parse HEAD)}
+          {
+            git log -1 --format=%b "$bump" | grep -v -i '^co-authored-by:' | sed -e :a -e '/^\n*$/{$d;N;ba' -e '}'
+            echo
+            echo "### Changes"
+            git log --no-merges --format='- %s' "$range" | grep -v -E "^- (Merge|Nerevar $VERSION$)" || true
+            if [ -n "$PREVIOUS" ]; then
+              echo
+              echo "**Full Changelog**: https://github.com/$GITHUB_REPOSITORY/compare/v$PREVIOUS...v$VERSION"
+            fi
+          } > release-notes.md
+          cat release-notes.md
+          {
+            echo 'body<<NEREVAR_NOTES_EOF'
+            cat release-notes.md
+            echo 'NEREVAR_NOTES_EOF'
+          } >> "$GITHUB_OUTPUT"
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Test
+        working-directory: src-tauri
+        run: cargo test --lib
+
+      - name: Build and publish the release
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tagName: v__VERSION__
+          releaseName: Nerevar v__VERSION__
+          releaseBody: ${{ steps.notes.outputs.body }}
+          releaseDraft: false
+          prerelease: false

@@ -768,6 +768,16 @@ mod tests {
         }
     }
 
+    /// A host that only moved to another TES3MP-NG release must still be synced, so the client installs it
+    #[test]
+    fn a_new_release_alone_makes_the_manifest_differ() {
+        let local = NerevarManifest { tes3mp_release_tag: Some("v0.51.2".into()), ..empty_manifest(vec![]) };
+        let same = NerevarManifest { tes3mp_release_tag: Some("v0.51.2".into()), ..empty_manifest(vec![]) };
+        let newer = NerevarManifest { tes3mp_release_tag: Some("v0.51.5".into()), ..empty_manifest(vec![]) };
+        assert!(!crate::instance_data::manifests_differ(&local, &same));
+        assert!(crate::instance_data::manifests_differ(&local, &newer));
+    }
+
     fn sample_package(id: &str, relative_dir: &str, files: Vec<ManifestFileEntry>) -> ManifestPackage {
         let total_size_bytes = files.iter().map(|file| file.size).sum();
         ManifestPackage {

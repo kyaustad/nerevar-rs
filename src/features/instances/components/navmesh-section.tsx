@@ -21,7 +21,7 @@ const STATE_TEXT: Record<NavmeshStatus["state"], string> = {
  * openmw-navmeshtool from this player's own mods, so nothing large has to be downloaded.
  */
 export function useNavmesh(instanceId: string, instanceName: string) {
-  const { runOperation, isRunning } = useBackgroundOperation();
+  const { runOperation } = useBackgroundOperation();
   const [status, setStatus] = useState<NavmeshStatus | null>(null);
 
   const refresh = useCallback(async () => {
@@ -61,16 +61,8 @@ export function useNavmesh(instanceId: string, instanceName: string) {
     }
   }, [instanceId, instanceName, runOperation]);
 
-  /** After an install or sync: builds only when the mods changed since the last build */
-  const buildIfNeeded = useCallback(async () => {
-    if (isRunning()) return;
-    const current = await refresh();
-    if (current && (current.state === "missing" || current.state === "stale")) {
-      await build();
-    }
-  }, [build, isRunning, refresh]);
-
-  return { status, refresh, build, buildIfNeeded };
+  // Builds only when the player presses Build navmesh: a build takes minutes and heavy CPU
+  return { status, refresh, build };
 }
 
 export function NavmeshSection({

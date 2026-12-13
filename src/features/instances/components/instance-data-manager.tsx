@@ -379,8 +379,7 @@ export function InstanceDataManager({
         toast.success(`${slug} is installed`);
       }
       await refresh();
-      // A clean install: build the new modlist's pathfinding data right away
-      if (!reportNeedsAttention(report)) await navmesh.buildIfNeeded();
+      await navmesh.refresh();
     } catch (error) {
       toast.error(`Failed to install ${slug}: ${error}`);
     }

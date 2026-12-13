@@ -461,9 +461,9 @@ function SyncedInstanceDetail({ instance }: { instance: InstanceConfig }) {
   const syncBusy = sync.syncing || client.launching;
   const navmesh = useNavmesh(instance.id, instance.name);
   const syncNow = async () => {
-    const validation = await sync.startSync().catch(() => null);
-    // Mods changed: refresh the pathfinding data while the player isn't playing yet
-    if (validation?.valid) await navmesh.buildIfNeeded();
+    await sync.startSync().catch(() => null);
+    // Shows whether the mods changed since the last build; building stays the player's choice
+    await navmesh.refresh();
   };
 
   return (

@@ -4,6 +4,10 @@ pub fn manifests_differ(local: &NerevarManifest, remote: &NerevarManifest) -> bo
     if local.generated_at != remote.generated_at {
         return true;
     }
+    // The host moved to another TES3MP-NG release: the client has to install it even when no mod changed
+    if local.tes3mp_release_tag != remote.tes3mp_release_tag {
+        return true;
+    }
     if local.total_download_bytes != remote.total_download_bytes {
         return true;
     }

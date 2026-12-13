@@ -151,7 +151,11 @@ async fn sync_if_needed_inner(
             local_manifest.as_ref(),
             super::fetch::fetch_manifest_summary(host, port, sync_password).await,
         ) {
+            // A host that changed its TES3MP-NG release counts as a new manifest, whatever its time stamp
+            let same_release = summary.tes3mp_release_tag.is_none()
+                || summary.tes3mp_release_tag == local.tes3mp_release_tag;
             if summary.generated_at.as_deref() == Some(local.generated_at.as_str())
+                && same_release
                 && load_sync_state(data_dir, local).is_ok_and(|state| sync_is_complete(&state, local))
             {
                 emit_sync_progress(&app, instance_id, SyncPhase::Complete, "Already up to date", 1, 1, 0, 0, None);

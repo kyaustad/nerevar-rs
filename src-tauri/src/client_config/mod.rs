@@ -7,6 +7,9 @@
 //! because servers require the exact content list. The last seeded values are kept in
 //! `.nerevar/seeded/` of the instance data folder.
 
+mod controls;
+pub use controls::{collect_controls, reset_controls, seed_controls};
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 

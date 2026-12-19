@@ -22,6 +22,19 @@ pub struct ClientConfigFile {
     pub contents: String,
 }
 
+/// Files of the host's TES3MP-NG `config/` folder with its controls: the game's key bindings, and the mods'
+/// player settings, which hold their hotkeys. Only plain names from this list are accepted.
+pub const CONTROLS_FILES: &[&str] = &["input_v3.xml", "player_storage.bin"];
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct ControlsFile {
+    /// File name in the TES3MP-NG `config/` folder, from `CONTROLS_FILES`.
+    pub name: String,
+    pub contents_base64: String,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export)]
@@ -181,6 +194,9 @@ pub struct NerevarManifest {
     /// Seeded into clients' `config/` folder (see `SYNCED_CLIENT_FILES`).
     #[serde(default)]
     pub client_files: Vec<ClientConfigFile>,
+    /// The host's controls: written on a player's first sync, and when they reset theirs.
+    #[serde(default)]
+    pub default_controls: Vec<ControlsFile>,
     /// Shader packages, listed and synced apart from `packages`.
     #[serde(default)]
     pub shaders: ShaderManifest,

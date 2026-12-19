@@ -12,6 +12,10 @@ import { SyncProgressPanel } from "@/features/instances/components/sync-progress
 import { InstanceEditSection } from "@/features/instances/components/instance-edit-section";
 import { DeleteInstanceSection } from "@/features/instances/components/delete-instance-section";
 import {
+  ResetControlsSection,
+  ShareControlsSection,
+} from "@/features/instances/components/controls-section";
+import {
   NavmeshSection,
   useNavmesh,
 } from "@/features/instances/components/navmesh-section";
@@ -337,6 +341,15 @@ function OwnedInstanceDetail({ instance }: { instance: InstanceConfig }) {
 
       <Separator className="bg-border/60" />
 
+      <DetailSection
+        title="Controls"
+        description="The keys players start with on their first sync."
+      >
+        <ShareControlsSection instanceId={instance.id} />
+      </DetailSection>
+
+      <Separator className="bg-border/60" />
+
       <DetailSection title="Navmesh" description={"Pathfinding data for NPCs and creatures, built from this modlist on your PC so areas don't stutter the first time you visit them."}>
         <NavmeshSection
           instanceId={instance.id}
@@ -528,6 +541,15 @@ function SyncedInstanceDetail({ instance }: { instance: InstanceConfig }) {
         syncBusy={syncBusy}
         description="Checks the host for mod updates, syncs if needed, then connects to the TES3MP server."
       />
+
+      <Separator className="bg-border/60" />
+
+      <DetailSection
+        title="Controls"
+        description="Your game keys and mod hotkeys for this instance."
+      >
+        <ResetControlsSection instanceId={instance.id} syncBusy={syncBusy} />
+      </DetailSection>
 
       <Separator className="bg-border/60" />
 

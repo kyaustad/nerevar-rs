@@ -20,4 +20,8 @@ luaScriptPolicy: LuaScriptPolicy,
  * Post-processing shader values (OpenMW's `shaders.yaml`), seeded into players' configs.
  * When unset, hosts share their own game's `shaders.yaml`.
  */
-shadersYaml?: string | null, };
+shadersYaml?: string | null, 
+/**
+ * Share the host's key bindings and mod settings as the default controls of players' first sync.
+ */
+shareControls: boolean, };

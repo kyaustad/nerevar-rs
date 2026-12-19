@@ -400,6 +400,14 @@ async fn finalize_after_sync(
         data_dir,
         &manifest.client_files,
     )?;
+    // Keys are a convenience: a problem with them doesn't fail the sync
+    if let Err(error) = crate::client_config::seed_controls(
+        &crate::instance_setup::tes3mp_config_dir(&instance_tes3mp_dir(Path::new(&instance.path))),
+        data_dir,
+        &manifest.default_controls,
+    ) {
+        tauri_plugin_log::log::warn!("Could not set the host's default controls: {error}");
+    }
     Ok(())
 }
 

@@ -155,6 +155,11 @@ pub fn build_manifest(
         &instance_settings,
         &tes3mp_config_dir(&tes3mp_dir),
     );
+    let default_controls = if instance_settings.share_controls {
+        crate::client_config::collect_controls(&tes3mp_config_dir(&tes3mp_dir))
+    } else {
+        Vec::new()
+    };
     let manifest = NerevarManifest {
         version: MANIFEST_VERSION,
         instance_id: instance.id.clone(),
@@ -174,6 +179,7 @@ pub fn build_manifest(
         required_data_files,
         instance_settings,
         client_files,
+        default_controls,
         shaders,
     };
 

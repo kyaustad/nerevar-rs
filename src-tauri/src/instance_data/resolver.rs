@@ -273,6 +273,7 @@ mod tests {
             tes3mp_release_tag: None,
             tes3mp_server_address: None,
             client_files: Vec::new(),
+            default_controls: Vec::new(),
             shaders: Default::default(),
             generated_at: String::new(),
             base_game_data: None,

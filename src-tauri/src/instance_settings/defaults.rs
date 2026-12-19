@@ -382,6 +382,7 @@ pub fn default_instance_settings() -> InstanceSettings {
         openmw_settings_cfg_overrides: String::new(),
         lua_script_policy: LuaScriptPolicy::default(),
         shaders_yaml: None,
+        share_controls: true,
     }
 }
 

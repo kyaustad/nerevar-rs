@@ -86,6 +86,7 @@ mod tests {
             openmw_settings_cfg_overrides: "[Cells]\nviewing distance = 7168".into(),
             lua_script_policy: Default::default(),
             shaders_yaml: None,
+            share_controls: true,
         };
         let overlay = format_settings_overlay(&settings);
         assert!(overlay.contains("[Cells]"));

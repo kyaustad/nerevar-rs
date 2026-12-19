@@ -283,6 +283,31 @@ pub async fn build_instance_navmesh(
     .map_err(|error| format!("Navmesh task failed: {error}"))?
 }
 
+/// Replaces a synced instance's controls with the ones its host shared in the last synced manifest
+#[tauri::command]
+pub async fn reset_instance_controls(
+    state: State<'_, Mutex<AppState>>,
+    process_manager: State<'_, std::sync::Arc<crate::process_manager::ProcessManager>>,
+    instance_id: String,
+) -> Result<(), String> {
+    // The game writes these files when it closes
+    if process_manager.is_running(&instance_id, crate::process_manager::ProcessRole::Client)? {
+        return Err("Stop the client first: it saves its controls when it closes".into());
+    }
+    let instance = resolve_instance(&state, &instance_id)?;
+    if instance.remote_host.is_none() {
+        return Err("Only synced instances have a host to take controls from".into());
+    }
+    let data_dir = resolve_package_data_dir(&instance);
+    tauri::async_runtime::spawn_blocking(move || {
+        let manifest = load_manifest(&data_dir)?;
+        let config_dir = crate::instance_setup::tes3mp_config_dir(&instance_tes3mp_dir(Path::new(&instance.path)));
+        crate::client_config::reset_controls(&config_dir, &manifest.default_controls)
+    })
+    .await
+    .map_err(|error| format!("Reset controls task failed: {error}"))?
+}
+
 #[tauri::command(async)]
 pub fn build_instance_manifest(
     state: State<'_, Mutex<AppState>>,

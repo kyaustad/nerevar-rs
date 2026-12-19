@@ -428,6 +428,7 @@ pub fn run() {
             instance_data::commands::validate_instance_manifest,
             instance_data::commands::get_instance_navmesh_status,
             instance_data::commands::build_instance_navmesh,
+            instance_data::commands::reset_instance_controls,
             instance_data::commands::set_hosting_instance,
             sync_host::commands::activate_hosting_instance,
             sync_host::commands::clear_hosting_instance,

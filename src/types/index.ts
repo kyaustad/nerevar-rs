@@ -44,6 +44,7 @@ export * from "./ProcessRole";
 export * from "./PortConflict";
 export * from "./PortRole";
 export * from "./ClientConfigFile";
+export * from "./ControlsFile";
 export * from "./InstanceShaders";
 export * from "./LuaModInfo";
 export * from "./LuaScriptInfo";

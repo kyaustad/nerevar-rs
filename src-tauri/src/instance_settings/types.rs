@@ -113,6 +113,13 @@ pub struct InstanceSettings {
     /// When unset, hosts share their own game's `shaders.yaml`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shaders_yaml: Option<String>,
+    /// Share the host's key bindings and mod settings as the default controls of players' first sync.
+    #[serde(default = "default_share_controls")]
+    pub share_controls: bool,
+}
+
+fn default_share_controls() -> bool {
+    true
 }
 
 impl Default for InstanceSettings {
